@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import subprocess
@@ -12,32 +11,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-
 SCRIPT = Path(__file__).parents[1] / "scripts" / "create_session_log.py"
 
 
 def body(label: str = "checkpoint") -> str:
     """Return a structurally valid session body."""
-    opening = [f"{label} summary sentence number {number}." for number in range(1, 11)]
-    sections = [
-        "# Summary",
-        "Summary details.",
-        "## Goal",
-        "Goal details.",
-        "## Context",
-        "Context details.",
-        "## Key Decisions",
-        "Decision details.",
-        "## Work Performed",
-        "Work details.",
-        "## Files Changed",
-        "None",
-        "## Validation",
-        "Validation details.",
-        "## Open Questions / Next Steps",
-        "Next step details.",
-    ]
-    return "\n".join([*opening, "", *sections, ""])
+    return f"# Test | {label}\n\n{label} result.\n\n## Next\nVerify work.\n"
 
 
 def run_cli(
@@ -71,15 +50,20 @@ def write_checkpoint(
     label: str = "checkpoint",
 ) -> dict[str, object]:
     """Write a checkpoint and return its JSON result."""
+    state = json.loads(
+        run_cli(workspace, thread_id, "--inspect", "--mode", mode).stdout
+    )
     result = run_cli(
         workspace,
         thread_id,
+        "--expected-fingerprint",
+        state["fingerprint"],
         "--slug",
         "test-checkpoint",
         "--timestamp",
         timestamp,
         "--mode",
-        mode,
+        state["recommended_mode"],
         "--expected-previous",
         previous,
         "--json",
@@ -102,13 +86,13 @@ class SessionLogCliTest(unittest.TestCase):
                 workspace,
                 "thread-a",
                 "260101-000002",
-                previous=Path(str(first["path"])).name,
+                previous=str(first["relative_path"]),
             )
             third = write_checkpoint(
                 workspace,
                 "thread-a",
                 "260101-000003",
-                previous=Path(str(second["path"])).name,
+                previous=str(second["relative_path"]),
             )
 
             inspection = run_cli(workspace, "thread-a", "--inspect", "--mode", "auto")
@@ -121,7 +105,7 @@ class SessionLogCliTest(unittest.TestCase):
                 workspace,
                 "thread-a",
                 "260101-000004",
-                previous=Path(str(third["path"])).name,
+                previous=str(third["relative_path"]),
             )
             self.assertEqual(
                 [first["mode"], second["mode"], third["mode"], fourth["mode"]],
@@ -137,6 +121,13 @@ class SessionLogCliTest(unittest.TestCase):
         """Unsafe incremental requests and mode-less calls both store full logs."""
         with tempfile.TemporaryDirectory() as temporary:
             workspace = Path(temporary)
+            initial = json.loads(
+                run_cli(
+                    workspace, "thread-a", "--inspect", "--mode", "incremental"
+                ).stdout
+            )
+            self.assertEqual(initial["recommended_mode"], "full")
+            self.assertIn("no previous checkpoint", initial["reason"])
             first = write_checkpoint(
                 workspace,
                 "thread-a",
@@ -144,7 +135,6 @@ class SessionLogCliTest(unittest.TestCase):
                 mode="incremental",
             )
             self.assertEqual(first["mode"], "full")
-            self.assertIn("no previous checkpoint", str(first["reason"]))
 
             second = run_cli(
                 workspace,
@@ -169,7 +159,7 @@ class SessionLogCliTest(unittest.TestCase):
                 "thread-a",
                 "260101-000002",
                 mode="full",
-                previous=Path(str(first["path"])).name,
+                previous=str(first["relative_path"]),
             )
             self.assertEqual(second["mode"], "full")
             self.assertEqual(second["save_seq"], 2)
@@ -242,9 +232,10 @@ class SessionLogCliTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             workspace = Path(temporary)
             first = write_checkpoint(workspace, "thread-a", "260101-000001")
-            previous = Path(str(first["path"])).name
+            previous = str(first["relative_path"])
             environment = os.environ.copy()
             environment["CODEX_THREAD_ID"] = "thread-a"
+            state = json.loads(run_cli(workspace, "thread-a", "--inspect").stdout)
             commands = []
             for number in (2, 3):
                 commands.append(
@@ -261,6 +252,8 @@ class SessionLogCliTest(unittest.TestCase):
                         "incremental",
                         "--expected-previous",
                         previous,
+                        "--expected-fingerprint",
+                        state["fingerprint"],
                         "--json",
                     ]
                 )
@@ -287,75 +280,62 @@ class SessionLogCliTest(unittest.TestCase):
                 workspace,
                 "thread-a",
                 "260101-000004",
-                previous=Path(str(winner["path"])).name,
+                previous=str(winner["relative_path"]),
             )
             self.assertEqual(retry["save_seq"], 3)
 
-            index_lines = (workspace / "docs" / "sessions" / "index.md").read_text(
-                encoding="utf-8"
-            )
-            self.assertEqual(index_lines.count("| `thread-a` |"), 3)
+            index_lines = (
+                workspace / "docs" / "sessions" / "2026-01" / "index.md"
+            ).read_text(encoding="utf-8")
+            self.assertEqual(index_lines.count('"thread":"thread-a"'), 3)
             self.assertEqual(
-                len(list((workspace / "docs" / "sessions").glob("*.md"))), 4
+                len(list((workspace / "docs" / "sessions" / "2026-01").glob("*.md"))), 4
             )
 
 
 class SessionLogTransactionTest(unittest.TestCase):
     """Exercise failure rollback within the writer transaction."""
 
-    @staticmethod
-    def load_module() -> object:
-        """Load the writer module without relying on package installation."""
-        spec = importlib.util.spec_from_file_location(
-            "session_log_writer_tested", SCRIPT
-        )
-        if spec is None or spec.loader is None:
-            raise AssertionError("could not load writer module")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = module
-        spec.loader.exec_module(module)
-        return module
+    def test_sync_and_mid_commit_failures_roll_back(self):
+        """Failures on either side of the durable journal leave the same selection."""
+        sys.path.insert(0, str(SCRIPT.parent))
+        try:
+            import archive_transaction as transaction
+            import create_session_log as writer
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            write_checkpoint(workspace, "thread-a", "260101-000001")
 
-    def test_index_fsync_failure_rolls_back_partial_index_and_log(self) -> None:
-        """A failed index append restores its old length and removes the new log."""
-        module = self.load_module()
-        real_fsync = os.fsync
-        calls = 0
+            def contents():
+                return {p: p.read_bytes() for p in workspace.rglob("*") if p.is_file()}
 
-        def fail_second_fsync(file_descriptor: int) -> None:
-            nonlocal calls
-            calls += 1
-            if calls == 2:
-                raise OSError("injected index failure")
-            real_fsync(file_descriptor)
+            before = contents()
+            replace = os.replace
 
-        with tempfile.TemporaryDirectory() as temporary:
-            workspace = Path(temporary)
-            with mock.patch.object(module.os, "fsync", side_effect=fail_second_fsync):
-                with self.assertRaises(OSError):
-                    module.publish(
-                        workspace=workspace,
-                        thread_id="thread-a",
-                        slug="rollback-test",
-                        timestamp="260101-000001",
-                        requested_mode="full",
-                        expected_previous="none",
-                        body=body(),
-                    )
+            def fail_root(source, target):
+                if target == workspace / "docs/sessions/index.md":
+                    raise OSError("injected index failure")
+                replace(source, target)
 
-            docs_dir = workspace / "docs" / "sessions"
-            self.assertEqual(list(docs_dir.glob("*.md")), [docs_dir / "index.md"])
-            self.assertEqual((docs_dir / "index.md").read_text(encoding="utf-8"), "")
-
-            retry = module.publish(
-                workspace=workspace,
-                thread_id="thread-a",
-                slug="rollback-test",
-                timestamp="260101-000002",
-                requested_mode="full",
-                expected_previous="none",
-                body=body(),
-            )
+            for name, side_effect in [
+                ("fsync", OSError("fsync")),
+                ("replace", fail_root),
+            ]:
+                with mock.patch.object(transaction.os, name, side_effect=side_effect):
+                    with self.assertRaises(OSError):
+                        writer.publish(
+                            workspace=workspace,
+                            thread_id="thread-b",
+                            slug="rollback-test",
+                            timestamp="260101-000002",
+                            requested_mode="full",
+                            expected_previous="none",
+                            body=body(),
+                        )
+                self.assertEqual(before, contents())
+            retry = write_checkpoint(workspace, "thread-b", "260101-000002")
             self.assertEqual(retry["save_seq"], 1)
 
 

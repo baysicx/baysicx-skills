@@ -10,6 +10,17 @@
 | `resume-session` | 从已保存的检查点恢复工作上下文 |
 | `session-log` | 将当前工作状态保存为可恢复的检查点 |
 
+## 会话归档与恢复
+
+显式调用 `$session-log` 可将当前工作保存到项目的 `docs/sessions/YYYY-MM/`。
+根索引按月份导航，月索引展示主题和结果。默认在一次全量后最多追加两次增量。
+`$session-log full` 强制重新建立完整记录，`$session-log incremental` 在历史可用时追加变化。
+
+`$resume-session` 默认恢复最近三个不同会话。可用 `$resume-session 2 继续处理测试失败`
+先恢复再执行任务。新版按需读取详细依据，旧版仍完整读取。两个 Skill 可独立安装，
+使用新版归档的机器应同时更新保存端和恢复端。首次保存保留旧目录布局中的历史正文，
+需要搬迁时参阅[历史迁移说明](session-log/references/migration.md)。
+
 ## 使用 skills
 
 [`skills`](https://github.com/vercel-labs/skills) 是 Vercel Labs 开源的技能安装管理工具，

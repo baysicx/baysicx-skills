@@ -1,69 +1,43 @@
 ---
 name: session-log
-description: Save the current Codex thread as a recoverable full or incremental Markdown checkpoint under the active workspace's docs/sessions directory. Use when the user asks to summarize, archive, record, persist, save, checkpoint, or hand off the current chat or work session. Do not create a checkpoint when the request only reviews or edits this Skill.
+description: Save the current Codex thread as a recoverable Markdown checkpoint under docs/sessions/YYYY-MM when explicitly invoked or when the user asks to persist or archive this work session to disk. A conversational recap, draft handoff, mention, review, test or edit of the Skill alone does not request saving.
 ---
 
 # Session Log
 
-## Decide when and what to save
+Save only when asked to persist the current session. Respect requests for a chat-only answer. Finish other requested work first unless the user wants an immediate checkpoint.
 
-- Summarize only context visible in the current thread. Never claim access to hidden transcript text or unavailable tool output.
-- If the request also contains development work, finish that work before saving. If the user asks for an immediate checkpoint, save the current state and record unfinished work accurately.
-- Treat the first argument `full` as a forced full anchor and `incremental` as a requested incremental checkpoint. Otherwise use `auto`; remaining text is ordinary task or logging guidance.
-- A full checkpoint records the complete current recoverable state. An incremental checkpoint records only changes, validation, and the updated resume point since its predecessor.
-- Before composing an incremental body, read its predecessor completely. If the visible conversation does not provide a trustworthy change boundary, force a full checkpoint.
-- Redact credentials, tokens, cookies, private keys, and signed URLs. In a repository, distinguish changes made in this thread from pre-existing dirty-worktree changes.
+## Choose the boundary
 
-Inspect the current thread before writing:
+Interpret an initial `full` as a forced full checkpoint, `incremental` as a preference subject to a usable baseline, otherwise use `auto`. Remaining text is task or logging guidance. Use the active project root, even when working in a subdirectory. Resolve the script relative to this Skill's own directory.
 
 ```bash
-python "$HOME/.agents/skills/session-log/scripts/create_session_log.py" \
-  --inspect --mode "<auto|full|incremental>" --workspace "<workspace-root>"
+python3 "<skill-dir>/scripts/create_session_log.py" --workspace "<project-root>" \
+  --inspect --mode "<auto|full|incremental>"
 ```
 
-Use the returned `recommended_mode`, `previous`, sequence, and reason. The writer permits at most two consecutive incrementals and safely changes an unavailable or over-limit incremental request to a full anchor.
+Use the returned thread identity, fingerprint, predecessor and recommended mode. The default rotation is full, incremental, incremental, full. For a delta, read the predecessor completely and consult earlier chain members for unresolved constraints. If the change boundary is unclear, inspect again with `--mode full`. A full checkpoint must stand on its own. Do not invent unavailable transcript content or claim unverified work.
 
-## Compose the checkpoint
+## Compress for the next conversation
 
-Derive a specific 3-7 word lowercase ASCII slug joined by hyphens.
+Write in the conversation language. Use a single H1 with a specific topic, then one plain result line for the month index. Lead with the outcome and its limits. Use short H2 sections below it. Omit empty sections and repeated narrative.
 
-The body must start with exactly 10 nonblank natural-language summary sentences, one per line, before any heading. Match the conversation language. For an incremental checkpoint, summarize this checkpoint's changes and its updated resume point rather than repeating the full history.
-
-After those 10 lines, include these headings exactly once and in order:
-
-```markdown
-# Summary
-
-## Goal
-
-## Context
-
-## Key Decisions
-
-## Work Performed
-
-## Files Changed
-
-## Validation
-
-## Open Questions / Next Steps
-```
-
-Use `None` only when a section genuinely has no content. Keep enough concrete detail for another Codex task to resume safely. The writer inserts the `thread_id/save_seq/mode/previous` marker after the opening summary.
+- **Full** — preserve the actual goal, acceptance criteria, current progress, binding user corrections and constraints, consequential decisions and reasons, completed work, validation gaps and the next actionable step or explicit completion. Include identifiers and paths needed to resume. Aim for 400–1000 Chinese characters or comparable detail when useful.
+- **Incremental** — start with the current state. Record only changes, superseded decisions, closed tasks, new evidence, blockers and the updated resume point. Aim for 150–500 Chinese characters. The writer links the full anchor and predecessor.
+- Preserve why a tempting approach failed when this prevents repeat work. Distinguish work done here from pre-existing or parallel changes. Never convert an intended action into a result or treat submission as completion.
+- Keep the compact part sufficient for resumption. Put optional evidence after a standalone `<!-- session:details -->` line. Reference bulky outputs by location. Keep necessary constraints and verification status above the boundary. Redact secrets, cookies, credentials, tokens, private keys and signed URLs throughout, including the title and result.
 
 ## Publish
 
-Pass the inspected predecessor as a compare-and-swap guard:
+Choose a specific 3–7 word lowercase ASCII slug joined by hyphens. Supply the exact inspected values. Send the Markdown via stdin, using a quoted here-document or a private temporary file.
 
 ```bash
-python "$HOME/.agents/skills/session-log/scripts/create_session_log.py" \
-  --slug "<topic-slug>" \
-  --mode "<recommended-mode>" \
-  --expected-previous "<previous-or-none>" \
-  --workspace "<workspace-root>" \
-  --json < /path/to/body.md
+python3 "<skill-dir>/scripts/create_session_log.py" --workspace "<project-root>" \
+  --slug "<topic-slug>" --mode "<recommended_mode>" \
+  --expected-previous "<previous>" --expected-fingerprint "<fingerprint>" \
+  --json < "<body-file>"
 ```
 
-If the writer reports that the predecessor changed, inspect and regenerate the checkpoint once. If the second attempt also conflicts, stop and report the conflict.
+On a state conflict, inspect and regenerate once. Stop on another conflict. If an interrupted transaction is reported during an authorized save, run the same writer with `--workspace "<project-root>" --recover`, inspect again and verify whether the intended record already exists before retrying. Do not overwrite a damaged index or independently edited file.
 
-On success, report the log path, index path, actual mode, save sequence, and predecessor. Treat the log and index update as one result. Saving a checkpoint does not authorize a Git commit.
+Report the log, month index, root index, actual mode, sequence and predecessor. Saving does not authorize Git operations or historical migration. For explicitly requested archive maintenance only, see [migration](references/migration.md).

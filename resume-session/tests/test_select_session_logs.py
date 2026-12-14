@@ -10,7 +10,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-
 SELECTOR = Path(__file__).parents[1] / "scripts" / "select_session_logs.py"
 WRITER = Path(__file__).parents[2] / "session-log" / "scripts" / "create_session_log.py"
 
@@ -51,10 +50,28 @@ def write_checkpoint(
     """Create a fixture through the real checkpoint writer."""
     environment = os.environ.copy()
     environment["CODEX_THREAD_ID"] = thread_id
+    state = json.loads(
+        subprocess.check_output(
+            [
+                sys.executable,
+                str(WRITER),
+                "--workspace",
+                str(workspace),
+                "--inspect",
+                "--mode",
+                mode,
+            ],
+            env=environment,
+        )
+    )
     result = subprocess.run(
         [
             sys.executable,
             str(WRITER),
+            "--expected-fingerprint",
+            state["fingerprint"],
+            "--status",
+            label.split(": ")[-1] if label.startswith("status: ") else "valid",
             "--workspace",
             str(workspace),
             "--slug",
@@ -62,12 +79,12 @@ def write_checkpoint(
             "--timestamp",
             timestamp,
             "--mode",
-            mode,
+            state["recommended_mode"],
             "--expected-previous",
             previous,
             "--json",
         ],
-        input=body(label),
+        input=f"# {label}\nResult.\n## Plan\nVerify.\n",
         text=True,
         capture_output=True,
         env=environment,
@@ -141,13 +158,13 @@ class SessionSelectorTest(unittest.TestCase):
                 workspace,
                 "thread-a",
                 "260101-000004",
-                previous=Path(str(first["path"])).name,
+                previous=str(first["relative_path"]),
             )
             write_checkpoint(
                 workspace,
                 "thread-a",
                 "260101-000005",
-                previous=Path(str(second["path"])).name,
+                previous=str(second["relative_path"]),
             )
             write_checkpoint(workspace, "thread-d", "260101-000006")
 
@@ -176,7 +193,7 @@ class SessionSelectorTest(unittest.TestCase):
                 workspace,
                 "thread-a",
                 "260101-000002",
-                previous=Path(str(first["path"])).name,
+                previous=str(first["relative_path"]),
             )
             before_anchor = select(workspace, 1)
             self.assertEqual(len(before_anchor["threads"][0]["chain_paths"]), 2)
@@ -186,7 +203,7 @@ class SessionSelectorTest(unittest.TestCase):
                 "thread-a",
                 "260101-000003",
                 mode="full",
-                previous=Path(str(second["path"])).name,
+                previous=str(second["relative_path"]),
             )
             after_anchor = select(workspace, 1)
             self.assertEqual(
@@ -228,9 +245,27 @@ class SessionSelectorTest(unittest.TestCase):
         """A damaged thread does not fall back to an older or unrelated state."""
         with tempfile.TemporaryDirectory() as temporary:
             workspace = Path(temporary)
-            write_checkpoint(workspace, "thread-valid", "260101-000001")
             docs_dir = workspace / "docs" / "sessions"
+            docs_dir.mkdir(parents=True)
             index_path = docs_dir / "index.md"
+            index_path.write_text(
+                "# Old archive\n\n| Thread ID | Save Seq | Mode | Timestamp | Slug | Path | Summary |\n| --- | ---: | --- | --- | --- | --- | --- |\n"
+            )
+            write_raw_log(
+                docs_dir / "valid.md",
+                thread_id="thread-valid",
+                save_seq=1,
+                mode="full",
+                previous="none",
+            )
+            append_row(
+                index_path,
+                thread_id="thread-valid",
+                save_seq=1,
+                mode="full",
+                timestamp="260101-000001",
+                relative_path="valid.md",
+            )
 
             write_raw_log(
                 docs_dir / "mismatch.md",
@@ -274,9 +309,27 @@ class SessionSelectorTest(unittest.TestCase):
         """Unsafe paths and cyclic chains cannot displace valid history."""
         with tempfile.TemporaryDirectory() as temporary:
             workspace = Path(temporary)
-            write_checkpoint(workspace, "thread-valid", "260101-000001")
             docs_dir = workspace / "docs" / "sessions"
+            docs_dir.mkdir(parents=True)
             index_path = docs_dir / "index.md"
+            index_path.write_text(
+                "# Old archive\n\n| Thread ID | Save Seq | Mode | Timestamp | Slug | Path | Summary |\n| --- | ---: | --- | --- | --- | --- | --- |\n"
+            )
+            write_raw_log(
+                docs_dir / "valid.md",
+                thread_id="thread-valid",
+                save_seq=1,
+                mode="full",
+                previous="none",
+            )
+            append_row(
+                index_path,
+                thread_id="thread-valid",
+                save_seq=1,
+                mode="full",
+                timestamp="260101-000001",
+                relative_path="valid.md",
+            )
             append_row(
                 index_path,
                 thread_id="thread-escape",
